@@ -22,6 +22,15 @@ error()
     exit 1
 }
 
+# Find container runtime
+if command -v podman &> /dev/null; then
+    crun="podman"
+elif command -v docker &> /dev/null; then
+    crun="docker"
+else
+    error "No container runtime found"
+fi
+
 usage()
 {
     cat >&2 <<EOF
@@ -64,9 +73,9 @@ action_build()
 
     msg "Cleaning up previous runs for ${cntr}"
     do_cleanup ${cntr}/{build,install,xtools}
-    msg "Building Docker container for ${cntr}"
+    msg "Building container for ${cntr}"
     set -x
-    docker build --no-cache -t "ctng-${cntr}" --build-arg CTNG_GID=`id -g` --build-arg CTNG_UID=`id -u` "${cntr}"
+    ${crun} build --no-cache -t "ctng-${cntr}" --build-arg CTNG_GID=`id -g` --build-arg CTNG_UID=`id -u` "${cntr}"
 }
 
 # Common backend for enter/test
@@ -74,25 +83,24 @@ _dckr()
 {
     local topdir=`cd ../.. && pwd`
     local cntr=$1
-    local scmd prefix
+    local image="ctng-${cntr}"
+    local prefix flags
     shift
 
     mkdir -p ${cntr}/{build,install,xtools}
-    prefix="docker run --rm -i -t \
-        -v `pwd`/common-scripts:/common-scripts:ro \
-        -v ${topdir}:/crosstool-ng:ro \
-        -v `pwd`/${cntr}/build:/home/ctng/work \
-        -v `pwd`/${cntr}/install:/opt/ctng \
-        -v `pwd`/${cntr}/xtools:/home/ctng/x-tools \
-        -v $HOME/src:/home/ctng/src:ro \
-        ctng-${cntr}"
-    if [ -n "${AS_ROOT}" ]; then
-        $prefix "$@"
-    elif [ -n "$*" ]; then
-        $prefix su -l ctng -c "$*"
-    else
-        $prefix su -l ctng
+    prefix="${crun} run --rm -i -t \
+        -v `pwd`/common-scripts:/common-scripts:ro,z \
+        -v ${topdir}:/crosstool-ng:ro,z \
+        -v `pwd`/${cntr}/build:/home/ctng/work:z \
+        -v `pwd`/${cntr}/install:/opt/ctng:z \
+        -v `pwd`/${cntr}/xtools:/home/ctng/x-tools:z"
+    if [ ${crun} = "podman" ]; then
+        flags="--userns keep-id"
     fi
+    if [ -z "${AS_ROOT}" ]; then
+        flags+=" --user ctng --workdir /home/ctng"
+    fi
+    ${prefix} ${flags} ${image} "$@"
     if [ $? != 0 ]; then
         global_rc=1
     fi
@@ -132,7 +140,7 @@ action_enter()
     shift
 
     msg "Entering ${cntr}"
-    _dckr "${cntr}" "$@"
+    _dckr "${cntr}" /bin/bash
 }
 
 # Enter the container using the same user account/environment as for testing.
